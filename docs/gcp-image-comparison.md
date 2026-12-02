@@ -10,15 +10,19 @@
 | Role | upstream `satellite.lab` | upstream `satellite.lab` |
 
 The sibling downstream images are `satellite-server-2-6-19-10-29-26-2` (50 GB) and
-`satellite-server-rhdp-2-6-19-10-16-26-50g-image` (50 GB); only the image-1 pair was
-inspected in detail, but both pairs share the same build lineage and naming shift.
+`satellite-server-rhdp-2-6-19-10-16-26-50g-image` (50 GB). Both the upstream
+(image-1) and downstream (image-2) pairs were inspected; the downstream
+comparison is a separate section below.
 
-**Outcome:** the new `10-29-26-2` pair is a clean rebuild of the same lab
-configuration. It was briefly adopted in `config/instances.yaml` (commit
-`78b24b1`) and then reverted (`e175372`) — the lab currently runs
-`satellite-server-rhdp` (floating tag) as upstream and
-`satellite-server-rhdp-2-6-19-10-16-26-50g-image` as downstream.
-Open follow-ups are listed at the end.
+**Outcome:** the `10-29-26-2` pair was briefly adopted (`78b24b1`) and then
+reverted (`e175372`). Follow-up testing showed that the `10-29-26-2`
+**downstream** build ships without a manifest (see "Downstream (image-2)
+comparison"), which breaks the network-sync modules. After iterating through
+the `11-02` builds on the `testing` branch, the pair finally adopted on `main`
+is `satellite-server-1-6-19-11-02-26-2` (upstream) and
+`satellite-server-2-6-19-11-03-26` (downstream, chosen as the manifest-baked
+build) - commit `a9cbc26`, fast-forwarded into `main`. Open follow-ups are
+listed at the end.
 
 ## Build metadata
 
@@ -130,12 +134,46 @@ designed.
 - The new image boots somewhat slower (cloud-init finished at Up 272 s vs
   Up 222 s on the old image, e2-standard-4).
 
+## Downstream (image-2) comparison
+
+Tested on GCP 2026-10-30: `satellite-server-2-6-19-10-29-26-2` against
+`satellite-server-rhdp-2-6-19-10-16-26-50g-image`.
+
+| | New (10-29-26-2) | Old (10-16-26-50g) |
+|---|---|---|
+| Satellite / RHEL | 6.19.5 / 9.8 | 6.19.0 / 9.8 |
+| Subscriptions (manifest) | **0 - no manifest** | 1 (Satellite Maintenance) |
+| Products | **0** | 344 |
+| Enabled repositories | 0 | 0 |
+| `PermitRootLogin` | prohibit-password | no |
+| Location | `Kicking_Horse` | `Kicking_Horse` |
+| Baked hostname | `satellite-2.lab` -> 127.0.0.1 | `satellite-2.lab` -> 127.0.0.1 |
+| cloud-init | done, no `preserve_hostname` | done |
+
+The new downstream build **regressed**: it ships with no manifest and no
+products, so the network-sync modules (05-06) cannot work as written - the lab
+text requires "a manifest with valid Red Hat subscriptions" on the downstream,
+and the Red Hat Repositories page has nothing to offer for the "select RHEL 10
+BaseOS provided by upstream" step. This is why the `10-29-26-2` pair was not
+kept, and why the `11-03-26` downstream build (the manifest-baked one) was
+chosen instead. The export/import modules (02-04) are unaffected, since
+`content-import` does not need a manifest.
+
+Other observations: SSH answered its banner ~22 s after boot (OpenSSH 9.9) and
+cloud-init completed cleanly, so the image's SSH stack is not the cause of the
+platform provisioning banner timeouts seen on 2026-10-30 (those remain best
+explained by guest saturation while two 32G satellites cold-boot on one node).
+`PermitRootLogin` is fixed on the new downstream, which the inter-satellite
+`scp root@satellite-2` step requires.
+
 ## Open follow-ups for the lab
 
-1. **Location mismatch:** both 6.19 images use location `Vancouver`, but the
-   lab text in `04-iss-import.adoc` and `05-configure-network-sync.adoc` still
-   says `Kicking Horse` (inherited from the 6.18 advanced-topics lab), and
-   `organdloacation.gif` shows the old location.
+1. **Location names differ between the pair:** upstream images (the 09-28 and
+   10-29 image-1 builds) use location `Vancouver`; downstream images use
+   `Kicking_Horse`. The lab text in `04-iss-import.adoc` and
+   `05-configure-network-sync.adoc` says `Kicking Horse`, which matches the
+   downstream UI those modules use, but the pair inconsistency is worth
+   knowing; `organdloacation.gif` was captured on an older image.
 2. **`lab_name` branding** in `content/antora.yml` still reads
    "Satellite Inter-Satellite Sync 6.18"; screenshots are 6.18-era in general.
 3. **foreman-proxy boot timeout** on the new image - report to the image
@@ -156,6 +194,13 @@ designed.
 | `78b24b1` | (user) `instances.yaml` switched to the new image pair `satellite-server-1-6-19-10-29-26-2` / `satellite-server-2-6-19-10-29-26-2` |
 | `88a2cca` | (user) this comparison document committed |
 | `e175372` | revert of `78b24b1` — `instances.yaml` back to `satellite-server-rhdp` (floating tag) / `satellite-server-rhdp-2-6-19-10-16-26-50g-image` |
+| `77626d0` | (user) `78b24b1` cherry-picked onto the `testing` branch (pair `10-29-26-2`) |
+| `c21435e` | (user) images moved to the `11-02-26` pair |
+| `19bfa1f` | (user) images moved to the `11-02-26-2` pair |
+| `a9cbc26` | (user) downstream switched to `satellite-server-2-6-19-11-03-26` (manifest-baked) |
+
+`main` was then fast-forwarded to `a9cbc26` (the `testing` branch merged, no
+merge commit).
 
 ### GCP (project `tmm-instruqt-11-26-2021`)
 
@@ -163,10 +208,8 @@ designed.
   (`img-compare-*`, `img-ssh-*`, `img-ci-*`, all in `us-east4-c`, disks
   deleted with the VMs). On the `img-ssh-*` pair (deleted), a public key was
   appended to root's `authorized_keys` to verify root-login behavior.
-- **Left running** for ongoing investigation (do not delete until the
-  investigation is finished):
-
-| VM | Image | Type | Internal | External | Notes |
-|---|---|---|---|---|---|
-| `img-compare-new` | `satellite-server-1-6-19-10-29-26-2` | e2-standard-8 | 10.150.0.11 | 8.234.237.159 | hostname manually set to `satellite.lab` (2026-10-30); GCE dispatcher may reset it on network events |
-| `img-compare-old` | `satellite-server-rhdp-1-6-19-09-28-26-150g-image` | e2-standard-8 | 10.150.0.10 | 34.150.171.128 | hostname `satellite.lab` (baked); `foreman-proxy` active; system `degraded` only due to `iop-cvemap-download` |
+- All test VMs have since been deleted; nothing is left running in the
+  project from this work. The VMs used for the final rounds were:
+  `img-compare-new` (10-29-26-2 upstream), `img-compare-old` (09-28 upstream),
+  `img-compare-sat2` (10-29-26-2 downstream) and `img-compare-sat2old`
+  (10-16-26-50g downstream), all `e2-standard-8` in `us-east4-c`.
